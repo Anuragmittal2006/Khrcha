@@ -97,15 +97,21 @@ jobs:
           import android.content.Intent
           import android.content.pm.PackageManager
           import android.graphics.Color
+          import android.graphics.Typeface
+          import android.graphics.drawable.ColorDrawable
+          import android.graphics.drawable.GradientDrawable
           import android.os.Bundle
           import android.speech.RecognitionListener
           import android.speech.RecognizerIntent
           import android.speech.SpeechRecognizer
           import android.text.InputType
           import android.view.Gravity
+          import android.view.View
+          import android.view.ViewGroup
           import android.view.inputmethod.EditorInfo
           import android.widget.*
           import java.io.File
+          import java.text.NumberFormat
           import java.text.SimpleDateFormat
           import java.util.*
 
@@ -116,16 +122,40 @@ jobs:
               private var preferOffline = true
               private var retried = false
               private lateinit var status: TextView
-              private lateinit var summary: TextView
+              private lateinit var totalText: TextView
+              private lateinit var monthText: TextView
+              private lateinit var countText: TextView
+              private lateinit var catBox: LinearLayout
+              private lateinit var emptyText: TextView
               private lateinit var input: EditText
               private lateinit var list: ListView
-              private lateinit var mic: Button
+              private lateinit var mic: TextView
+              private lateinit var micBg: GradientDrawable
+              private lateinit var adapter: BaseAdapter
               private var shown: List<Entry> = emptyList()
 
+              private val INDIGO = Color.parseColor("#4F46E5")
+              private val RED = Color.parseColor("#EF4444")
+              private val PAGE = Color.parseColor("#F4F6FA")
+              private val INK = Color.parseColor("#111827")
+              private val MUTED = Color.parseColor("#6B7280")
+
               private val file get() = File(filesDir, "expenses.txt")
+              private val money: NumberFormat = NumberFormat.getInstance(Locale("en", "IN"))
+
+              private val emoji = mapOf("Khana-Peena" to "🍕", "Safar" to "🚌", "Ghar-Saman" to "🛒", "Shopping" to "🛍️",
+                  "Bill-Recharge" to "💡", "Health" to "💊", "Entertainment" to "🎬", "Other" to "📦")
+              private val colors = mapOf("Khana-Peena" to "#F59E0B", "Safar" to "#3B82F6", "Ghar-Saman" to "#10B981",
+                  "Shopping" to "#EC4899", "Bill-Recharge" to "#8B5CF6", "Health" to "#EF4444",
+                  "Entertainment" to "#F97316", "Other" to "#6B7280")
+              private fun colorOf(c: String) = Color.parseColor(colors[c] ?: "#6B7280")
 
               override fun onCreate(b: Bundle?) {
                   super.onCreate(b)
+                  window.statusBarColor = PAGE
+                  window.navigationBarColor = Color.WHITE
+                  @Suppress("DEPRECATION")
+                  window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
                   buildUi()
                   refresh()
                   if (b == null) startVoice()
@@ -133,49 +163,155 @@ jobs:
 
               private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
+              private fun rounded(color: Int, r: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(r).toFloat() }
+
+              private fun card(pad: Int = 16): LinearLayout = LinearLayout(this).apply {
+                  orientation = LinearLayout.VERTICAL
+                  background = rounded(Color.WHITE, 20)
+                  setPadding(dp(pad), dp(pad), dp(pad), dp(pad))
+                  elevation = dp(2).toFloat()
+              }
+
+              private fun tv(t: String, size: Float, color: Int = INK, bold: Boolean = false) = TextView(this).apply {
+                  text = t; textSize = size; setTextColor(color)
+                  if (bold) typeface = Typeface.DEFAULT_BOLD
+              }
+
               private fun buildUi() {
-                  val root = LinearLayout(this).apply {
+                  val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(PAGE) }
+
+                  // ----- header (scrolls with list) -----
+                  val header = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
-                      setPadding(dp(16), dp(32), dp(16), dp(16))
-                      setBackgroundColor(Color.WHITE)
+                      setPadding(dp(16), dp(12), dp(16), dp(4))
                   }
-                  mic = Button(this).apply {
-                      text = "🎤  Bolo (kharcha)"
-                      textSize = 20f
-                      setOnClickListener { startVoice() }
+                  val hero = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(24), dp(22), dp(24), dp(22))
+                      background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                          intArrayOf(Color.parseColor("#4F46E5"), Color.parseColor("#8B5CF6"))).apply { cornerRadius = dp(28).toFloat() }
+                      elevation = dp(4).toFloat()
                   }
-                  status = TextView(this).apply {
-                      text = "Taiyaar. Bolo: 100 ka pizza khaya"
-                      textSize = 15f
-                      gravity = Gravity.CENTER
-                      setPadding(0, dp(8), 0, dp(8))
+                  monthText = tv("", 14f, Color.parseColor("#E0E7FF"))
+                  totalText = tv("₹0", 44f, Color.WHITE, true)
+                  countText = tv("", 13f, Color.parseColor("#C7D2FE"))
+                  hero.addView(tv("Is mahine ka kharcha", 13f, Color.parseColor("#C7D2FE")))
+                  hero.addView(totalText)
+                  hero.addView(monthText)
+                  hero.addView(countText)
+                  header.addView(hero, LinearLayout.LayoutParams(-1, -2))
+
+                  val catCard = card(18)
+                  catCard.addView(tv("Kahan gaya paisa", 16f, INK, true))
+                  catBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                  catCard.addView(catBox)
+                  header.addView(catCard, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
+
+                  header.addView(tv("Recent kharche", 16f, INK, true).apply { setPadding(dp(4), dp(18), 0, dp(6)) })
+                  emptyText = tv("Abhi koi kharcha nahi.\nNeeche mic dabao aur bolo: \"100 ka pizza khaya\"", 14f, MUTED).apply {
+                      gravity = Gravity.CENTER; setPadding(0, dp(24), 0, dp(24))
                   }
+                  header.addView(emptyText)
+
+                  list = ListView(this).apply {
+                      divider = null; dividerHeight = 0
+                      selector = ColorDrawable(Color.TRANSPARENT)
+                      addHeaderView(header, null, false)
+                      clipToPadding = false
+                      setPadding(0, 0, 0, dp(12))
+                      isVerticalScrollBarEnabled = false
+                  }
+                  adapter = object : BaseAdapter() {
+                      override fun getCount() = shown.size
+                      override fun getItem(p: Int) = shown[p]
+                      override fun getItemId(p: Int) = p.toLong()
+                      override fun getView(p: Int, v: View?, parent: ViewGroup): View = rowView(shown[p])
+                  }
+                  list.adapter = adapter
+                  list.setOnItemLongClickListener { _, _, pos, _ -> confirmDelete(pos - list.headerViewsCount); true }
+                  root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
+
+                  // ----- bottom bar -----
+                  val bar = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(16), dp(12), dp(16), dp(14))
+                      background = GradientDrawable().apply {
+                          setColor(Color.WHITE)
+                          cornerRadii = floatArrayOf(dp(24).toFloat(), dp(24).toFloat(), dp(24).toFloat(), dp(24).toFloat(), 0f, 0f, 0f, 0f)
+                      }
+                      elevation = dp(12).toFloat()
+                  }
+                  status = tv("Mic dabao aur bolo: 100 ka pizza khaya", 14f, MUTED).apply { gravity = Gravity.CENTER; setPadding(dp(8), 0, dp(8), dp(10)) }
+                  bar.addView(status, LinearLayout.LayoutParams(-1, -2))
+
                   input = EditText(this).apply {
-                      hint = "ya yahan type karo: 50 chai"
+                      hint = "ya type karo: 50 chai"
+                      textSize = 15f
                       inputType = InputType.TYPE_CLASS_TEXT
                       imeOptions = EditorInfo.IME_ACTION_DONE
+                      background = rounded(Color.parseColor("#F3F4F6"), 24)
+                      setPadding(dp(18), dp(12), dp(18), dp(12))
                       setOnEditorActionListener { _, _, _ -> addFromText(text.toString()); true }
                   }
-                  val add = Button(this).apply { text = "Add"; setOnClickListener { addFromText(input.text.toString()) } }
-                  val row = LinearLayout(this).apply {
-                      orientation = LinearLayout.HORIZONTAL
-                      addView(input, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-                      addView(add)
+                  val send = TextView(this).apply {
+                      text = "＋"; textSize = 26f; setTextColor(INDIGO); gravity = Gravity.CENTER
+                      background = rounded(Color.parseColor("#EEF2FF"), 24)
+                      setOnClickListener { addFromText(input.text.toString()) }
                   }
-                  summary = TextView(this).apply {
-                      textSize = 16f
-                      setPadding(0, dp(12), 0, dp(8))
+                  micBg = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(INDIGO) }
+                  mic = TextView(this).apply {
+                      text = "🎤"; textSize = 30f; gravity = Gravity.CENTER
+                      background = micBg; elevation = dp(6).toFloat()
+                      setOnClickListener { startVoice() }
                   }
-                  list = ListView(this).apply {
-                      setOnItemLongClickListener { _, _, pos, _ -> confirmDelete(pos); true }
-                  }
-                  root.addView(mic)
-                  root.addView(status)
-                  root.addView(row)
-                  root.addView(summary)
-                  root.addView(TextView(this).apply { text = "Delete karne ke liye entry dabake rakho"; textSize = 12f; setTextColor(Color.GRAY) })
-                  root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
+                  val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                  row.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
+                  row.addView(send, LinearLayout.LayoutParams(dp(48), dp(48)).apply { leftMargin = dp(8) })
+                  row.addView(mic, LinearLayout.LayoutParams(dp(68), dp(68)).apply { leftMargin = dp(12) })
+                  bar.addView(row, LinearLayout.LayoutParams(-1, -2))
+                  root.addView(bar, LinearLayout.LayoutParams(-1, -2))
                   setContentView(root)
+              }
+
+              private fun dayLabel(t: Long): String {
+                  val now = Calendar.getInstance()
+                  val c = Calendar.getInstance().apply { timeInMillis = t }
+                  val time = SimpleDateFormat("hh:mm a", Locale.ENGLISH).format(Date(t))
+                  val diff = now.get(Calendar.DAY_OF_YEAR) - c.get(Calendar.DAY_OF_YEAR) + 365 * (now.get(Calendar.YEAR) - c.get(Calendar.YEAR))
+                  return when (diff) {
+                      0 -> "Aaj, $time"
+                      1 -> "Kal, $time"
+                      else -> SimpleDateFormat("dd MMM, hh:mm a", Locale.ENGLISH).format(Date(t))
+                  }
+              }
+
+              private fun rowView(e: Entry): View {
+                  val wrap = FrameLayout(this).apply { setPadding(dp(16), dp(4), dp(16), dp(4)) }
+                  val r = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                      background = rounded(Color.WHITE, 18)
+                      setPadding(dp(14), dp(12), dp(16), dp(12))
+                  }
+                  val dot = TextView(this).apply {
+                      text = emoji[e.category] ?: "📦"; textSize = 20f; gravity = Gravity.CENTER
+                      background = GradientDrawable().apply {
+                          shape = GradientDrawable.OVAL
+                          setColor((colorOf(e.category) and 0x00FFFFFF) or 0x26000000)
+                      }
+                  }
+                  val mid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                  mid.addView(tv(e.item.replaceFirstChar { it.uppercase() }, 16f, INK, true).apply { maxLines = 1 })
+                  mid.addView(tv("${e.category} • ${dayLabel(e.time)}", 12f, MUTED))
+                  r.addView(dot, LinearLayout.LayoutParams(dp(44), dp(44)))
+                  r.addView(mid, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(12) })
+                  r.addView(tv("₹${money.format(e.amount)}", 17f, INK, true))
+                  wrap.addView(r, FrameLayout.LayoutParams(-1, -2))
+                  return wrap
+              }
+
+              private fun setListening(on: Boolean) {
+                  micBg.setColor(if (on) RED else INDIGO)
+                  mic.text = if (on) "●" else "🎤"
               }
 
               // ---------- voice ----------
@@ -196,7 +332,8 @@ jobs:
                       putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, preferOffline)
                       putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                   }
-                  status.text = "Sun raha hoon..."
+                  status.text = "Sun raha hoon... bolo"
+                  setListening(true)
                   recognizer?.startListening(i)
               }
 
@@ -207,12 +344,14 @@ jobs:
 
               private val listener = object : RecognitionListener {
                   override fun onResults(res: Bundle?) {
+                      setListening(false)
                       val alts = res?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: arrayListOf()
                       if (alts.isEmpty()) { status.text = "Kuch sunai nahi diya. Dobara bolo."; return }
                       val hit = alts.firstOrNull { parse(it).first != null } ?: alts[0]
                       addFromText(hit)
                   }
                   override fun onError(error: Int) {
+                      setListening(false)
                       if ((error == 12 || error == 13) && preferOffline && !retried) {
                           retried = true; preferOffline = false
                           status.text = "Offline pack nahi mila, online try kar raha hoon..."
@@ -220,7 +359,7 @@ jobs:
                       }
                       status.text = when (error) {
                           SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Samajh nahi aaya. Mic dabake dobara bolo."
-                          SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Internet nahi hai aur offline Hindi pack bhi nahi. Settings > Voice input me Hindi download karo."
+                          SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Internet nahi hai aur offline Hindi pack bhi nahi. Voice input me Hindi download karo."
                           else -> "Error ($error). Dobara try karo."
                       }
                   }
@@ -260,23 +399,38 @@ jobs:
               private fun refresh() {
                   val cal = Calendar.getInstance()
                   val m = cal.get(Calendar.MONTH); val y = cal.get(Calendar.YEAR)
-                  val all = load()
-                  shown = all.filter {
+                  shown = load().filter {
                       val c = Calendar.getInstance().apply { timeInMillis = it.time }
                       c.get(Calendar.MONTH) == m && c.get(Calendar.YEAR) == y
                   }.sortedByDescending { it.time }
                   val total = shown.sumOf { it.amount }
+                  totalText.text = "₹${money.format(total)}"
+                  monthText.text = SimpleDateFormat("MMMM yyyy", Locale.ENGLISH).format(cal.time)
+                  countText.text = "${shown.size} entries"
+                  emptyText.visibility = if (shown.isEmpty()) View.VISIBLE else View.GONE
+
+                  catBox.removeAllViews()
                   val byCat = shown.groupBy { it.category }.mapValues { e -> e.value.sumOf { it.amount } }
                       .entries.sortedByDescending { it.value }
-                  val monthName = SimpleDateFormat("MMMM yyyy", Locale("en", "IN")).format(cal.time)
-                  summary.text = "$monthName: ₹$total\n" + byCat.joinToString("\n") { "• ${it.key}: ₹${it.value}" }
-                  val fmt = SimpleDateFormat("dd MMM, HH:mm", Locale("en", "IN"))
-                  list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1,
-                      shown.map { "${fmt.format(Date(it.time))}   ₹${it.amount}   ${it.item} (${it.category})" })
+                  if (byCat.isEmpty()) {
+                      catBox.addView(tv("Abhi kuch nahi", 13f, MUTED).apply { setPadding(0, dp(8), 0, 0) })
+                  }
+                  for ((c, v) in byCat) {
+                      val frac = if (total > 0) v.toFloat() / total else 0f
+                      val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                      line.addView(tv("${emoji[c] ?: "📦"}  $c", 14f, INK), LinearLayout.LayoutParams(0, -2, 1f))
+                      line.addView(tv("₹${money.format(v)}", 14f, INK, true))
+                      val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; background = rounded(Color.parseColor("#F3F4F6"), 4) }
+                      bar.addView(View(this).apply { background = rounded(colorOf(c), 4) }, LinearLayout.LayoutParams(0, dp(8), maxOf(frac, 0.02f)))
+                      bar.addView(View(this), LinearLayout.LayoutParams(0, dp(8), maxOf(1f - frac, 0.0001f)))
+                      catBox.addView(line, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+                      catBox.addView(bar, LinearLayout.LayoutParams(-1, dp(8)).apply { topMargin = dp(6) })
+                  }
+                  adapter.notifyDataSetChanged()
               }
 
-              private fun confirmDelete(pos: Int) {
-                  val e = shown.getOrNull(pos) ?: return
+              private fun confirmDelete(idx: Int) {
+                  val e = shown.getOrNull(idx) ?: return
                   AlertDialog.Builder(this).setMessage("₹${e.amount} ${e.item} delete karein?")
                       .setPositiveButton("Haan") { _, _ ->
                           val rest = load().filterNot { it == e }
