@@ -94,6 +94,7 @@ jobs:
           import android.Manifest
           import android.app.Activity
           import android.app.AlertDialog
+          import android.app.DatePickerDialog
           import android.content.Intent
           import android.content.pm.PackageManager
           import android.graphics.Color
@@ -116,6 +117,7 @@ jobs:
           import java.util.*
 
           data class Entry(val time: Long, val amount: Int, val category: String, val item: String)
+          data class ArchivedEntry(val settledAt: Long, val entry: Entry)
 
           class MainActivity : Activity() {
               private var recognizer: SpeechRecognizer? = null
@@ -141,6 +143,7 @@ jobs:
               private val MUTED = Color.parseColor("#6B7280")
 
               private val file get() = File(filesDir, "expenses.txt")
+            private val historyFile get() = File(filesDir, "history.txt")
               private val money: NumberFormat = NumberFormat.getInstance(Locale("en", "IN"))
 
               private val emoji = mapOf("Khana-Peena" to "🍕", "Safar" to "🚌", "Ghar-Saman" to "🛒", "Shopping" to "🛍️",
@@ -200,6 +203,34 @@ jobs:
                   hero.addView(monthText)
                   hero.addView(countText)
                   header.addView(hero, LinearLayout.LayoutParams(-1, -2))
+
+                  val actions = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER
+                  }
+                  val historyButton = TextView(this).apply {
+                      text = "📊  History & Analysis"
+                      textSize = 14f
+                      setTextColor(INDIGO)
+                      typeface = Typeface.DEFAULT_BOLD
+                      gravity = Gravity.CENTER
+                      background = rounded(Color.WHITE, 16)
+                      setPadding(dp(10), dp(14), dp(10), dp(14))
+                      setOnClickListener { showHistory() }
+                  }
+                  val settleButton = TextView(this).apply {
+                      text = "🤝  Hisaab Settle"
+                      textSize = 14f
+                      setTextColor(Color.WHITE)
+                      typeface = Typeface.DEFAULT_BOLD
+                      gravity = Gravity.CENTER
+                      background = rounded(INDIGO, 16)
+                      setPadding(dp(10), dp(14), dp(10), dp(14))
+                      setOnClickListener { confirmSettlement() }
+                  }
+                  actions.addView(historyButton, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
+                  actions.addView(settleButton, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(6) })
+                  header.addView(actions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
 
                   val catCard = card(18)
                   catCard.addView(tv("Kahan gaya paisa", 16f, INK, true))
@@ -394,6 +425,166 @@ jobs:
                       val p = it.split("|", limit = 4)
                       if (p.size < 4) null else try { Entry(p[0].toLong(), p[1].toInt(), p[2], p[3]) } catch (e: Exception) { null }
                   }
+              }
+
+              // ---------- settlement and permanent history ----------
+              private fun confirmSettlement() {
+                  val entries = load()
+                  if (entries.isEmpty()) {
+                      AlertDialog.Builder(this)
+                          .setMessage("Abhi settle karne ke liye koi kharcha nahi hai.")
+                          .setPositiveButton("Theek hai", null)
+                          .show()
+                      return
+                  }
+                  val total = entries.sumOf { it.amount }
+                  AlertDialog.Builder(this)
+                      .setTitle("Hisaab settle karein?")
+                      .setMessage("Confirm karo ki papa se ₹${money.format(total)} mil gaye hain aur hisaab match ho gaya hai.\n\n${entries.size} expenses history mein save honge aur current meter reset ho jayega. Ye action undo nahi hoga.")
+                      .setPositiveButton("Haan, hisaab mil gaya") { _, _ ->
+                          val settledAt = System.currentTimeMillis()
+                          val archived = entries.joinToString("") {
+                              "${settledAt}|${it.time}|${it.amount}|${it.category}|${it.item.replace("|", " ").replace("\n", " ")}\n"
+                          }
+                          historyFile.appendText(archived)
+                          file.writeText("")
+                          refresh()
+                          AlertDialog.Builder(this)
+                              .setMessage("Hisaab save ho gaya! ₹${money.format(total)} ke ${entries.size} expenses history mein save ho gaye.")
+                              .setPositiveButton("History dekhein") { _, _ -> showHistory() }
+                              .setNegativeButton("Done", null)
+                              .show()
+                      }
+                      .setNegativeButton("Cancel", null)
+                      .show()
+              }
+
+              private fun loadHistory(): List<ArchivedEntry> {
+                  if (!historyFile.exists()) return emptyList()
+                  return historyFile.readLines().mapNotNull { line ->
+                      val p = line.split("|", limit = 5)
+                      if (p.size < 5) null else try {
+                          ArchivedEntry(p[0].toLong(), Entry(p[1].toLong(), p[2].toInt(), p[3], p[4]))
+                      } catch (_: Exception) { null }
+                  }
+              }
+
+              private fun showHistory() {
+                  val all = loadHistory()
+                  val content = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(18), dp(12), dp(18), dp(12))
+                  }
+                  val summary = tv("", 18f, INK, true)
+                  val details = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                  val scroll = ScrollView(this).apply { addView(details) }
+                  var from: Long? = null
+                  var to: Long? = null
+
+                  fun updateHistory() {
+                      val filtered = all.filter { a ->
+                          (from == null || a.entry.time >= from!!) &&
+                          (to == null || a.entry.time < to!!)
+                      }.sortedByDescending { it.entry.time }
+                      val total = filtered.sumOf { it.entry.amount }
+                      val rangeLabel = if (from == null && to == null) "All time" else
+                          "${from?.let { SimpleDateFormat("dd MMM yyyy", Locale.ENGLISH).format(Date(it)) } ?: "Beginning"} – ${to?.let { SimpleDateFormat("dd MMM yyyy", Locale.ENGLISH).format(Date(it - 1)) } ?: "Today"}"
+                      summary.text = "₹${money.format(total)}\n${filtered.size} expenses • $rangeLabel"
+                      details.removeAllViews()
+                      if (filtered.isEmpty()) {
+                          details.addView(tv("Is date range mein koi settled expense nahi mila.", 14f, MUTED).apply {
+                              setPadding(0, dp(18), 0, dp(18))
+                          })
+                          return
+                      }
+                      val byCat = filtered.groupBy { it.entry.category }
+                          .mapValues { it.value.sumOf { a -> a.entry.amount } }
+                          .entries.sortedByDescending { it.value }
+                      details.addView(tv("Category breakdown", 15f, INK, true).apply {
+                          setPadding(0, dp(18), 0, dp(8))
+                      })
+                      byCat.forEach { (category, amount) ->
+                          details.addView(tv("${emoji[category] ?: "📦"}  $category     ₹${money.format(amount)}", 14f, INK).apply {
+                              setPadding(0, dp(5), 0, dp(5))
+                          })
+                      }
+                      details.addView(tv("Expense details", 15f, INK, true).apply {
+                          setPadding(0, dp(18), 0, dp(8))
+                      })
+                      filtered.forEach { archived ->
+                          val e = archived.entry
+                          val expenseDate = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.ENGLISH).format(Date(e.time))
+                          val settlementDate = SimpleDateFormat("dd MMM yyyy", Locale.ENGLISH).format(Date(archived.settledAt))
+                          details.addView(tv("${emoji[e.category] ?: "📦"}  ${e.item}  •  ₹${money.format(e.amount)}\n${e.category} • $expenseDate\nHisaab settled: $settlementDate", 13f, INK).apply {
+                              setPadding(dp(10), dp(9), dp(10), dp(9))
+                              background = rounded(Color.parseColor("#F8FAFC"), 12)
+                          }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(7) })
+                      }
+                  }
+
+                  val filters = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER
+                  }
+                  fun filterButton(label: String, action: () -> Unit): TextView = TextView(this).apply {
+                      text = label
+                      textSize = 12f
+                      setTextColor(INDIGO)
+                      gravity = Gravity.CENTER
+                      background = rounded(Color.parseColor("#EEF2FF"), 12)
+                      setPadding(dp(9), dp(11), dp(9), dp(11))
+                      setOnClickListener { action() }
+                  }
+                  filters.addView(filterButton("All time") { from = null; to = null; updateHistory() },
+                      LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(4) })
+                  filters.addView(filterButton("This month") {
+                      val c = Calendar.getInstance()
+                      c.set(Calendar.DAY_OF_MONTH, 1); c.set(Calendar.HOUR_OF_DAY, 0)
+                      c.set(Calendar.MINUTE, 0); c.set(Calendar.SECOND, 0); c.set(Calendar.MILLISECOND, 0)
+                      from = c.timeInMillis
+                      c.add(Calendar.MONTH, 1); to = c.timeInMillis
+                      updateHistory()
+                  }, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(4); rightMargin = dp(4) })
+                  filters.addView(filterButton("This year") {
+                      val c = Calendar.getInstance()
+                      c.set(Calendar.DAY_OF_YEAR, 1); c.set(Calendar.HOUR_OF_DAY, 0)
+                      c.set(Calendar.MINUTE, 0); c.set(Calendar.SECOND, 0); c.set(Calendar.MILLISECOND, 0)
+                      from = c.timeInMillis
+                      c.add(Calendar.YEAR, 1); to = c.timeInMillis
+                      updateHistory()
+                  }, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(4); rightMargin = dp(4) })
+                  filters.addView(filterButton("Custom") {
+                      val start = Calendar.getInstance().apply { add(Calendar.MONTH, -1) }
+                      DatePickerDialog(this, { _, year, month, day ->
+                          val begin = Calendar.getInstance().apply {
+                              set(year, month, day, 0, 0, 0); set(Calendar.MILLISECOND, 0)
+                          }
+                          DatePickerDialog(this, { _, y2, m2, d2 ->
+                              val finish = Calendar.getInstance().apply {
+                                  set(y2, m2, d2, 0, 0, 0); set(Calendar.MILLISECOND, 0); add(Calendar.DAY_OF_MONTH, 1)
+                              }
+                              from = begin.timeInMillis
+                              to = finish.timeInMillis
+                              updateHistory()
+                          }, begin.get(Calendar.YEAR), begin.get(Calendar.MONTH), begin.get(Calendar.DAY_OF_MONTH)).apply {
+                              setTitle("To date")
+                              show()
+                          }
+                      }, start.get(Calendar.YEAR), start.get(Calendar.MONTH), start.get(Calendar.DAY_OF_MONTH)).apply {
+                          setTitle("From date")
+                          show()
+                      }
+                  }, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(4) })
+
+                  content.addView(summary)
+                  content.addView(filters, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14); bottomMargin = dp(12) })
+                  content.addView(scroll, LinearLayout.LayoutParams(-1, dp(440)))
+                  updateHistory()
+                  AlertDialog.Builder(this)
+                      .setTitle("Expense History")
+                      .setView(content)
+                      .setPositiveButton("Close", null)
+                      .show()
               }
 
               private fun refresh() {
